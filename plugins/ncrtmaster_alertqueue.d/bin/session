@@ -74,7 +74,7 @@ if    ( $subcmd eq "open" ){
 		foreach my $e ( @sorted_entry ){
 			my $unixtime  = $$e{unixtime};
 			my $timestamp = $$e{timestamp};
-			last if $unixtime < $coolingperiod_unixtime;
+			next if $unixtime < $coolingperiod_unixtime;
 
 			my $size = get_size_of_eventbasket $alertgroup, $timestamp;
 			next if $size < 8;
