@@ -7,7 +7,11 @@ BEGIN {
 	chomp $TOOLHOME;
 }
 
+use lib "$TOOLHOME/lib/perl5";
+use NCRTReportCommon;
+
 use strict;
+use POSIX qw(_exit);
 use String::Random 'random_regex';
 use Encode;
 use Template;
@@ -25,19 +29,12 @@ our $NCRTCONFDIR    = "$TOOLHOME/ncrtconf";
 
 # for debug
 our $DEBUG = 0;
+$NCRTReportCommon::DEBUG = $DEBUG;
 
 ####
-sub mkdir_or_die ($) {
-	my ($d) = @_;
-	return if -d $d;
-	mkdir $d or die "$d: cannot create, stopped";
-}
-
-####
-if( @ARGV < 1 ){
-	print "usage: % $0 {cron|...}\n";
-	exit 3;
-}
+my $command = shift @ARGV // "";
+die "usage: $0 cron | info UUID | history ALERTGROUP START END\n"
+	unless $command eq "cron" || $command eq "info" || $command eq "history";
 
 # setup work directory
 our $WORKDIR;
@@ -49,107 +46,269 @@ else{
 unless( -d $WORKDIR ){ mkdir_or_die $WORKDIR; }
 
 ####
-my $f = "$NCRTCONFDIR/reporters";
-open my $h, '<', $f or do {
-	die "$f: cannot open, stopped";
-};
-my @reporters;
-while( <$h> ){
-	chomp;
-	push @reporters, $_;
+sub read_plugin_list ($) {
+	my ($filename) = @_;
+	my $f = "$NCRTCONFDIR/$filename";
+	open my $h, '<', $f or die "$f: cannot open, stopped";
+	my @plugins = <$h>;
+	chomp @plugins;
+	close $h or die "$f: cannot close, stopped";
+	return @plugins;
 }
-close $h;
 
+my @reporter_plugins = read_plugin_list "reporter_plugins";
+my @session_plugins = read_plugin_list "session_plugins";
+my @notify_plugins = read_plugin_list "notify_plugins";
 
-# timestamps
-sub timestamp ($) {
-	my ($sec, $min, $hour, $day, $mon, $year) = localtime shift;
-	return sprintf "%04d-%02d-%02d_%02d:%02d:%02d", $year+1900, $mon+1, $day, $hour, $min, $sec;
+our $NOW = mktimestamp;
+
+sub validate_session_plugin ($) {
+	my ($plugin) = @_;
+	die "invalid session plugin name, stopped"
+		unless $plugin =~ m"\A[-\w]+\z";
 }
-our $NOW = timestamp time;
+
+sub read_mapping_pairs ($$) {
+	my ($path, $key_validator) = @_;
+	return {} unless -e $path;
+	open my $h, '<', $path or die "$path: cannot open, stopped";
+	my %mapping;
+	while( my $line = <$h> ){
+		chomp $line;
+		$line =~ m"\A(\S+) (\S+)\z"
+			or die "$path: invalid mapping record, stopped";
+		my ($key, $plugin) = ($1, $2);
+		$key_validator->($key) if defined $key_validator;
+		validate_session_plugin $plugin;
+		$mapping{$key}->{$plugin} = 1;
+	}
+	close $h or die "$path: cannot close, stopped";
+	return \%mapping;
+}
+
+sub write_mapping_pairs ($$) {
+	my ($path, $mapping) = @_;
+	my $tmp = "$path.$$";
+	open my $h, '>', $tmp or die "$tmp: cannot open, stopped";
+	foreach my $key ( sort keys %$mapping ){
+		foreach my $plugin ( sort keys %{$mapping->{$key}} ){
+			print $h "$key $plugin\n" or die "$tmp: cannot write, stopped";
+		}
+	}
+	close $h or die "$tmp: cannot close, stopped";
+	rename $tmp, $path or die "$tmp: cannot rename to $path, stopped";
+}
+
+sub run_session_plugin ($@) {
+	my ($plugin, @args) = @_;
+	validate_session_plugin $plugin;
+	my $exe = "$PLUGINSDIR/ncrtmaster_$plugin";
+	open my $h, '-|', $exe, @args or die "$exe: cannot execute, stopped";
+	local $/;
+	my $output = <$h> // "";
+	close $h or die "$exe: child exited unsuccessfully, stopped";
+	return $output;
+}
+
+sub exec_session_plugin ($@) {
+	my ($plugin, @args) = @_;
+	validate_session_plugin $plugin;
+	my $exe = "$PLUGINSDIR/ncrtmaster_$plugin";
+	exec {$exe} $exe, @args or die "$exe: cannot execute, stopped";
+}
+
+sub parse_session_plugin_output ($) {
+	my ($output) = @_;
+	my (@uuids, @alertgroups);
+	foreach my $line ( split /\n/, $output ){
+		$line =~ s/\A\s+|\s+\z//g;
+		next if $line eq "";
+		my @fields = split /\s+/, $line;
+		die "invalid session plugin record, stopped" unless @fields == 2;
+		my ($value, $type) = @fields;
+		if( $type eq "session" ){
+			validate_uuid $value;
+			push @uuids, $value;
+		}elsif( $type eq "alertgroup" ){
+			validate_alertgroup $value;
+			push @alertgroups, $value;
+		}else{
+			die "invalid session plugin record type, stopped";
+		}
+	}
+	return \@uuids, \@alertgroups;
+}
+
+sub run_session_plugins (@) {
+	my (@plugins) = @_;
+	my $sessionuuid_path = "$WORKDIR/ncrtreport.sessionuuids";
+	my $alertgroup_path = "$WORKDIR/ncrtreport.alertgroups";
+	my $sessionuuids = read_mapping_pairs($sessionuuid_path, \&validate_uuid);
+	my $alertgroups = read_mapping_pairs($alertgroup_path, \&validate_alertgroup);
+	my %current_session_uuids;
+	foreach my $plugin ( sort @plugins ){
+		my $output = run_session_plugin $plugin,
+			$PLUGINSCONFDIR, $WORKDIR, "cron";
+		my ($uuids, $group_list) = parse_session_plugin_output $output;
+		foreach my $uuid ( @$uuids ){
+			$current_session_uuids{$uuid} = 1;
+			$sessionuuids->{$uuid} = { $plugin => 1 };
+		}
+		foreach my $alertgroup ( @$group_list ){
+			$alertgroups->{$alertgroup}->{$plugin} = 1;
+		}
+		debuglog "$PLUGINSDIR/ncrtmaster_$plugin: $output";
+	}
+
+	write_mapping_pairs $sessionuuid_path, $sessionuuids;
+	write_mapping_pairs $alertgroup_path, $alertgroups;
+	return sort keys %current_session_uuids;
+}
+
+sub read_notify_pids {
+	my $path = "$WORKDIR/ncrtreport.notify_pids";
+	return {} unless -e $path;
+	open my $h, '<', $path or die "$path: cannot open, stopped";
+	my %pids;
+	while( my $line = <$h> ){
+		chomp $line;
+		$line =~ m"\A([0-9a-fA-F-]+) ([-\w]+) (\d+)\z"
+			or die "$path: invalid PID record, stopped";
+		my ($uuid, $plugin, $pid) = ($1, $2, $3);
+		validate_uuid $uuid;
+		validate_session_plugin $plugin;
+		die "$path: invalid PID record, stopped" unless $pid > 0;
+		$pids{$uuid}->{$plugin} = $pid;
+	}
+	close $h or die "$path: cannot close, stopped";
+	return \%pids;
+}
+
+sub write_notify_pids ($) {
+	my ($pids) = @_;
+	my $path = "$WORKDIR/ncrtreport.notify_pids";
+	my $tmp = "$path.$$";
+	open my $h, '>', $tmp or die "$tmp: cannot open, stopped";
+	foreach my $uuid ( sort keys %$pids ){
+		foreach my $plugin ( sort keys %{$pids->{$uuid}} ){
+			print $h "$uuid $plugin $pids->{$uuid}->{$plugin}\n"
+				or die "$tmp: cannot write, stopped";
+		}
+	}
+	close $h or die "$tmp: cannot close, stopped";
+	rename $tmp, $path or die "$tmp: cannot rename to $path, stopped";
+}
+
+sub notify_pid_is_running ($) {
+	my ($pid) = @_;
+	return 0 unless kill 0, $pid;
+	# kill(0, $pid) also succeeds for zombies; treat them as exited.
+	open my $h, '<', "/proc/$pid/stat" or return 1;
+	my $stat = <$h>;
+	close $h;
+	my ($state) = $stat =~ m"\A\d+ \(.*\) (\S)" if defined $stat;
+	return defined $state && $state ne "Z";
+}
+
+sub run_notify_plugins ($@) {
+	my ($uuids, @plugins) = @_;
+	my $pids = read_notify_pids;
+	my $changed = 0;
+	foreach my $registered_uuid ( keys %$pids ){
+		foreach my $registered_plugin ( keys %{$pids->{$registered_uuid}} ){
+			delete $pids->{$registered_uuid}->{$registered_plugin}
+				unless notify_pid_is_running $pids->{$registered_uuid}->{$registered_plugin};
+			$changed = 1 unless exists $pids->{$registered_uuid}->{$registered_plugin};
+		}
+		delete $pids->{$registered_uuid}
+			unless keys %{$pids->{$registered_uuid}};
+	}
+
+	my $fork_error;
+	PLUGIN: foreach my $uuid ( sort @$uuids ){
+		foreach my $plugin ( sort @plugins ){
+			validate_uuid $uuid;
+			validate_session_plugin $plugin;
+			next if exists $pids->{$uuid}->{$plugin};
+
+			my $exe = "$PLUGINSDIR/ncrtmaster_$plugin";
+			my $pid = fork;
+			unless( defined $pid ){
+				$fork_error = "$exe: cannot fork, stopped";
+				last PLUGIN;
+			}
+			if( $pid == 0 ){
+				exec {$exe} $exe, $PLUGINSCONFDIR, $WORKDIR, $uuid;
+				errorlog "$exe: cannot execute, stopped";
+				_exit 127;
+			}
+			$pids->{$uuid}->{$plugin} = $pid;
+			$changed = 1;
+			debuglog "$exe $uuid: started as PID $pid";
+		}
+	}
+
+	write_notify_pids $pids if $changed;
+	die "$fork_error\n" if defined $fork_error;
+}
+
+sub execute_session_info ($) {
+	my ($uuid) = @_;
+	validate_uuid $uuid;
+	my $path = "$WORKDIR/ncrtreport.sessionuuids";
+	my $mapping = read_mapping_pairs($path, \&validate_uuid);
+	my @plugins = sort keys %{$mapping->{$uuid} // {}};
+	die "$path: no session plugin mapping, stopped" unless @plugins;
+	die "$path: multiple session plugin mappings for UUID, stopped" unless @plugins == 1;
+	exec_session_plugin $plugins[0],
+		$PLUGINSCONFDIR, $WORKDIR, "info", $uuid;
+}
+
+sub execute_session_history ($$$) {
+	my ($alertgroup, $start, $end) = @_;
+	validate_alertgroup $alertgroup;
+	my $path = "$WORKDIR/ncrtreport.alertgroups";
+	my $mapping = read_mapping_pairs($path, \&validate_alertgroup);
+	my @plugins = sort keys %{$mapping->{$alertgroup} // {}};
+	die "$path: no session plugin mapping, stopped" unless @plugins;
+	die "$path: multiple session plugin mappings for alertgroup, stopped" unless @plugins == 1;
+	exec_session_plugin $plugins[0],
+		$PLUGINSCONFDIR, $WORKDIR, "history", $alertgroup, $start, $end;
+}
 
 ####
-sub safesprintf ( @ ){
-	my ($format, @args) = @_;
-	my $text = sprintf $format, @args;
-	$text =~ s{([\x00-\x1f\x7f])}{"\\x" . unpack('H2', $1);}eg;
-	return $text;
-}
 
-our $LOG_HANDLE;
-sub openlog () {
-	open $LOG_HANDLE, '>>', "$WORKDIR/ncrtreporte.log" or return;
-	my $old = select $LOG_HANDLE;
-	$| = 1;
-	select $old;
-}
-
-sub debuglog ( $;@ ){
-	return unless $DEBUG;
-	openlog unless defined $LOG_HANDLE;
-	print $LOG_HANDLE timestamp(time), " ", safesprintf(@_), "\n";
-}
-
-sub errorlog ( $;@ ){
-	openlog unless defined $LOG_HANDLE;
-	print $LOG_HANDLE timestamp(time), " ", safesprintf(@_), "\n";
-}
-
-sub var2ltsv ( \% ){
-	my ($var) = @_;
-	my @ltsv;
-	push @ltsv, "timestamp:".$var->{timestamp} if defined $var->{timestamp};
-	foreach my $k ( sort {$a cmp $b} keys %$var ){
-		next if $k eq 'timestamp';
-		push @ltsv, "$k:".$var->{$k};
-	}
-	return join "\t", @ltsv;
-}
-
-sub ltsv2var ( $ ){
-	my ($ltsv) = @_;
-	my %var;
-	foreach my $kv ( split m"\t", $ltsv ){
-		$kv =~ m"^([-.\w]+):(.*)$" or do {
-			next;
-		};
-		my $k = $1;
-		my $v = $2;
-		$var{$k} = $v;
-	}
-	return %var;
-}
-
-sub path_encode ($) {
-	my ($text) = @_;
-	$text =~ s{([\x00-\x1f/\x7f])}{"\%" . unpack('H2', $1);}eg;
-	return $text;
-}
-
-sub path_decode ($) {
-	my ($text) = @_;
-	$text =~ s{%([0-9a-fA-F]{2})}{pack('H2', $1);}eg;
-	return $text;
-}
-
-####
-
-if( open my $h, "<", "/proc/loadavg" ){
+sub abort_if_load_average_is_high {
+	return unless open my $h, "<", "/proc/loadavg";
 	my ($loadavg) = split m"\s+", <$h>;
 	close $h;
-	if( $loadavg > 10 ){
+	if( $loadavg >= 10 ){
 		errorlog "exit because of high load average.";
 		exit 1;
 	}
 }
 
-debuglog "execute reporter plugins...";
-
-foreach my $e ( sort @reporters ){
-	#system "$PLUGINSDIR/ncrtmaster_$e $PLUGINSCONFDIR $WORKDIR";
-	my $r = `$PLUGINSDIR/ncrtmaster_$e $PLUGINSCONFDIR $WORKDIR`;
-	debuglog "$PLUGINSDIR/ncrtmaster_$e: $r";
+sub run_other_plugins ($@) {
+	my ($type, @plugins) = @_;
+	debuglog "execute $type plugins...";
+	foreach my $e ( sort @plugins ){
+		my $r = `$PLUGINSDIR/ncrtmaster_$e $PLUGINSCONFDIR $WORKDIR`;
+		debuglog "$PLUGINSDIR/ncrtmaster_$e: $r";
+	}
 }
 
-debuglog "complete all plugins.";
+if( $command eq "cron" ){
+	die "usage: $0 cron\n" unless @ARGV >= 0;
+	abort_if_load_average_is_high;
+	run_other_plugins "reporter", @reporter_plugins;
+	my @session_uuids = run_session_plugins @session_plugins;
+	run_notify_plugins \@session_uuids, @notify_plugins;
+	debuglog "complete all plugins.";
+}elsif( $command eq "info" ){
+	die "usage: $0 info UUID\n" unless @ARGV >= 1;
+	execute_session_info $ARGV[0];
+}elsif( $command eq "history" ){
+	die "usage: $0 history ALERTGROUP START END\n" unless @ARGV >= 3;
+	execute_session_history $ARGV[0], $ARGV[1], $ARGV[2];
+}
 
