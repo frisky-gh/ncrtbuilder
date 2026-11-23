@@ -1,0 +1,333 @@
+#!/usr/bin/perl
+
+our $TOOLHOME;
+BEGIN {
+	$0 =~ m"^(.*)/";
+	$TOOLHOME = ` cd "$1/.." && pwd || echo . `;
+	chomp $TOOLHOME;
+}
+
+use lib "$0.d/lib/perl5";
+use lib "$TOOLHOME/lib/perl5";
+use NCRTAlertQueue;
+use NCRTReportCommon;
+
+use strict;
+use Carp::Always;
+
+sub usage () {
+	die "usage:\n",
+	    "  $0 CONFDIR WORKDIR cron\n",
+	    "  $0 CONFDIR WORKDIR info UUID\n",
+	    "  $0 CONFDIR WORKDIR history ALERTGROUP START END\n",
+	    "  $0 CONFDIR WORKDIR update_event_history\n",
+	    "  $0 CONFDIR WORKDIR open_sessions\n",
+	    "  $0 CONFDIR WORKDIR resolve_sessions\n",
+	    "  $0 CONFDIR WORKDIR rename_sessions\n",
+	    "  $0 CONFDIR WORKDIR close_sessions\n",
+	    "  $0 CONFDIR WORKDIR cleanup_event_history\n",
+	    "  $0 CONFDIR WORKDIR show_sessions\n",
+	    "  $0 CONFDIR WORKDIR show_alertgroups\n";
+}
+
+our $CONFDIR = shift @ARGV;
+our $WORKDIR = shift @ARGV;
+my $command = shift @ARGV // "";
+usage unless defined $CONFDIR && defined $WORKDIR;
+
+####
+
+sub event_snapshot_has_hard_alert ($) {
+	my ($event_snapshot) = @_;
+	foreach my $type ( qw(host_events service_events) ){
+		foreach my $event ( @{$$event_snapshot{$type} // []} ){
+			return 1 if $$event{state} eq "Warning";
+			return 1 if $$event{state} eq "Critical";
+		}
+	}
+	return;
+}
+
+sub session_history_has_hard_alert ($$$) {
+	my ($alertgroup, $start_unixtime, $end_unixtime) = @_;
+	my $first_unixtime;
+	foreach my $record ( list_sorted_event_snapshots $alertgroup, $start_unixtime, $end_unixtime ){
+		next if defined $first_unixtime && $first_unixtime < $$record{unixtime};
+		next unless event_snapshot_has_hard_alert $$record{events};
+		$first_unixtime = $$record{unixtime};
+	}
+	return $first_unixtime;
+}
+
+sub get_active_session_info ($$$) {
+	my ($session_info_records, $uuid, $alertgroup) = @_;
+	my $record = $$session_info_records{$uuid};
+	die "missing or invalid active session info for '$alertgroup', stopped"
+		unless defined $record
+	       		&& $$record{lifecycle} eq "active"
+			&& $$record{alertgroup} eq $alertgroup;
+	return $record;
+}
+
+####
+
+sub subcmd_info ($) {
+	my ($uuid) = @_;
+	validate_uuid $uuid;
+
+	initialize_workdirs;
+	my $record = read_session_info $uuid;
+	die "session UUID not found, stopped" unless defined $record;
+	print $NCRTAlertQueue::JSON->encode($record), "\n";
+}
+
+sub subcmd_history ($$$) {
+	my ($alertgroup, $start, $end) = @_;
+	validate_alertgroup $alertgroup;
+	my $start_unixtime = parse_local_timestamp $start;
+	my $end_unixtime = parse_local_timestamp $end;
+	die "start time must not be later than end time, stopped"
+		if $start_unixtime > $end_unixtime;
+
+	initialize_workdirs;
+	foreach my $record ( list_sorted_event_snapshots
+		$alertgroup, $start_unixtime, $end_unixtime ){
+		delete $$record{_line_number};
+		print $NCRTAlertQueue::JSON->encode($record), "\n";
+	}
+}
+
+sub subcmd_update_event_history () {
+	initialize_workdirs;
+	debuglog "eventq: update: start.";
+	my ($rules_of_host, $rules_of_service, $rules_of_perf, $fixed_alertgroups) =
+		load_alertrules;
+	my @existing_alertgroups = list_alertgroups_with_history;
+	my @alertgroups = (@$fixed_alertgroups, @existing_alertgroups);
+	my $snapshots_by_alertgroup = load_and_group_events_by_alertgroup
+		\@alertgroups,
+		$rules_of_host, $rules_of_service, $rules_of_perf;
+	write_event_snapshots $snapshots_by_alertgroup, time;
+	debuglog "eventq: update: complete.";
+}
+
+sub subcmd_open_sessions () {
+	initialize_workdirs;
+	my $now = time;
+	my $session_info_records = read_session_info_records;
+	my @alertgroups = list_alertgroups_with_history;
+	my $rules = load_reportrules;
+	foreach my $alertgroup ( @alertgroups ){
+		my ($last_uuid) = read_alertid $alertgroup;
+		next if defined $last_uuid;
+
+		my $reportparam = get_report_param $rules, $alertgroup;
+		$NCRTReportCommon::DEBUG = $$reportparam{DEBUG};
+		debuglog "open_sessions: $alertgroup: start.";
+
+		my $alertinactivity_unixtime = $now - $$reportparam{ALERT_INACTIVITY_TIMESPAN} * 60;
+		my $session_start_unixtime = session_history_has_hard_alert
+	       		$alertgroup, $alertinactivity_unixtime, $now;
+		next unless defined $session_start_unixtime;
+
+		my $uuid = mkuuid;
+		die "session UUID already exists, stopped" if exists $$session_info_records{$uuid};
+		my $creation_unixtime = time;
+		my $record = make_session_info_record $uuid, $alertgroup, $creation_unixtime, $session_start_unixtime;
+		append_session_info_record $record;
+		$$session_info_records{$uuid} = $record;
+		write_alertid $alertgroup, $uuid, $creation_unixtime;
+		debuglog "open_sessions: $alertgroup: done for a session $uuid.";
+	}
+}
+
+sub subcmd_rename_sessions ($) {
+	my ($session_info_records) = @_;
+	initialize_workdirs;
+	my $now = time;
+	my @alertgroups = list_alertgroups_with_history;
+	my $rules = load_reportrules;
+	my $changed = 0;
+	foreach my $alertgroup ( @alertgroups ){
+		my ($uuid) = read_alertid $alertgroup;
+		next unless defined $uuid;
+		my $record = get_active_session_info $session_info_records, $uuid, $alertgroup;
+
+		my $reportparam = get_report_param $rules, $alertgroup;
+		$NCRTReportCommon::DEBUG = $$reportparam{DEBUG};
+		debuglog "rename_sessions: $alertgroup: start.";
+
+		my $sessionrenaming_unixtime =
+	       		$$record{creation_unixtime} + $$reportparam{SESSION_RENAMING_TIMESPAN} * 60;
+		next unless $sessionrenaming_unixtime <= $now;
+
+		my $next_uuid = mkuuid;
+		die "session UUID already exists, stopped" if exists $$session_info_records{$uuid};
+		my $renamed_unixtime = $now;
+		write_alertid $alertgroup, $next_uuid, $renamed_unixtime;
+		$$record{lifecycle} = "renamed";
+		$$record{renamed_unixtime} = $renamed_unixtime;
+		$$record{next_uuid} = $next_uuid;
+		$$session_info_records{$next_uuid} = make_session_info_record(
+			$next_uuid, $alertgroup, $renamed_unixtime, $$record{alert_started_unixtime}
+		);
+		$changed = 1;
+		debuglog "rename_sessions: $alertgroup: done for a session $uuid -> $next_uuid.";
+	}
+	return $changed;
+}
+
+sub subcmd_resolve_sessions ($) {
+	my ($session_info_records) = @_;
+	initialize_workdirs;
+	my $now = time;
+	my @alertgroups = list_alertgroups_with_history;
+	my $rules = load_reportrules;
+	my $changed = 0;
+	foreach my $alertgroup ( @alertgroups ){
+		my ($last_uuid) = read_alertid $alertgroup;
+		next unless defined $last_uuid;
+		my $record = get_active_session_info $session_info_records, $last_uuid, $alertgroup;
+
+		my $reportparam = get_report_param $rules, $alertgroup;
+		$NCRTReportCommon::DEBUG = $$reportparam{DEBUG};
+		debuglog "resolve_sessions: $alertgroup: start.";
+
+		my $alertinactivity_unixtime = $now - $$reportparam{ALERT_INACTIVITY_TIMESPAN} * 60;
+		my $session_start_unixtime = session_history_has_hard_alert
+	       		$alertgroup, $alertinactivity_unixtime, $now;
+		next if defined $session_start_unixtime;
+
+		remove_alertid $alertgroup or die "cannot remove session state for '$alertgroup', stopped";
+		$$record{lifecycle} = "resolved";
+		$$record{alert_resolved_unixtime} = $now;
+		$changed = 1;
+		debuglog "resolve_sessions: $alertgroup: done for a session $last_uuid.";
+	}
+	debuglog "session: resolve: complete.";
+	return $changed;
+}
+
+sub subcmd_close_sessions ($) {
+	my ($session_info_records) = @_;
+	my $now = time;
+	my $rules = load_reportrules;
+	my $changed = 0;
+	foreach my $uuid ( keys %$session_info_records ){
+		my $record = $$session_info_records{$uuid};
+		my $lifecycle = $$record{lifecycle};
+		next if $lifecycle eq "active";
+
+		my $alertgroup = $$record{alertgroup};
+		my $reportparam = get_report_param $rules, $alertgroup;
+		$NCRTReportCommon::DEBUG = $$reportparam{DEBUG};
+		debuglog "close_sessions: $alertgroup: start.";
+
+		my ($since, $timespan);
+		if    ( $lifecycle eq "renamed" ){
+			$since = $$record{renamed_unixtime};
+			$timespan = $$reportparam{RENAMED_SESSION_RETENTION_TIMESPAN};
+		}elsif( $lifecycle eq "resolved" ){
+			$since = $$record{alert_resolved_unixtime};
+			$timespan = $$reportparam{RESOLVED_SESSION_RETENTION_TIMESPAN};
+		}else{
+			die;
+		}
+		next if $since + $timespan * 60 > $now;
+
+		delete $$session_info_records{$uuid};
+		$changed = 1;
+		debuglog "close_sessions: $alertgroup: done for a session $uuid.";
+	}
+	return $changed;
+}
+
+sub run_session_info_updates (@) {
+	my (@actions) = @_;
+	my $session_info_records = read_session_info_records;
+	my $changed = 0;
+	foreach my $action ( @actions ){
+		$changed = 1 if $action->($session_info_records);
+	}
+	write_session_info_records $session_info_records if $changed;
+}
+
+sub subcmd_cleanup_event_history () {
+	initialize_workdirs;
+	debuglog "eventq: cleanup: start.";
+	my $reportrules = load_reportrules;
+	prune_event_history $reportrules;
+	debuglog "eventq: cleanup: complete.";
+}
+
+sub subcmd_show_sessions () {
+	initialize_workdirs;
+	foreach my $uuid ( list_session_uuids ){
+		print "$uuid session\n";
+	}
+}
+
+sub subcmd_show_alertgroups () {
+	initialize_workdirs;
+	foreach my $alertgroup ( list_alertgroups_with_history ){
+		print "$alertgroup alertgroup\n";
+	}
+}
+
+sub subcmd_cron () {
+	subcmd_update_event_history;
+	subcmd_open_sessions;
+	run_periodic_subcmd_if_due "close_or_rename_sessions", 600 - 30, sub {
+		run_session_info_updates \&subcmd_resolve_sessions, \&subcmd_rename_sessions, \&subcmd_close_sessions;
+	};
+	run_periodic_subcmd_if_due "cleanup_event_history", 3600 - 30, sub {
+		subcmd_cleanup_event_history;
+	};
+
+	subcmd_show_sessions;
+	subcmd_show_alertgroups;
+}
+
+####
+
+openlog "aq2.log";
+if( $command eq "cron" ){
+	usage unless @ARGV == 0;
+	subcmd_cron;
+}elsif( $command eq "info" ){
+	usage unless @ARGV == 1;
+	subcmd_info $ARGV[0];
+}elsif( $command eq "history" ){
+	usage unless @ARGV == 3;
+	subcmd_history $ARGV[0], $ARGV[1], $ARGV[2];
+}elsif( $command eq "update_event_history" ){
+	usage unless @ARGV == 0;
+	subcmd_update_event_history;
+}elsif( $command eq "open_sessions" ){
+	usage unless @ARGV == 0;
+	subcmd_open_sessions;
+}elsif( $command eq "resolve_sessions" ){
+	usage unless @ARGV == 0;
+	run_session_info_updates \&subcmd_resolve_sessions;
+}elsif( $command eq "rename_sessions" ){
+	usage unless @ARGV == 0;
+	run_session_info_updates \&subcmd_rename_sessions;
+}elsif( $command eq "close_sessions" ){
+	usage unless @ARGV == 0;
+	run_session_info_updates \&subcmd_close_sessions;
+}elsif( $command eq "cleanup_event_history" ){
+	usage unless @ARGV == 0;
+	subcmd_cleanup_event_history;
+}elsif( $command eq "show_sessions" ){
+	usage unless @ARGV == 0;
+	subcmd_show_sessions;
+}elsif( $command eq "show_alertgroups" ){
+	usage unless @ARGV == 0;
+	subcmd_show_alertgroups;
+}else{
+	usage();
+}
+
+exit 0;
+
+

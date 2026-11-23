@@ -1,0 +1,31 @@
+#!/usr/bin/perl
+
+use strict;
+
+if( @ARGV < 2 ){
+	print "usage: % $0 CONFDIR WORKDIR\n";
+	exit 1;
+}
+
+our $CONFDIR = $ARGV[0];
+our $WORKDIR = $ARGV[1];
+
+#### check conf files.
+exit 0 unless -f "$CONFDIR/session/aq2.alertrules";
+exit 0 unless -f "$CONFDIR/session/aq2.reportrules";
+
+#### append conf info.
+my $f = "$WORKDIR/plugin2type2pluginconf2format";
+open my $h, '>>', $f or do {
+	die "$f: cannot open, stopped";
+};
+print $h "aq2	session	aq2.alertrules		simple\n";
+print $h "aq2	session	aq2.reportrules		simple\n";
+close $h;
+
+my $f = "$WORKDIR/plugins_for_ncrtreport";
+open my $h, '>>', $f or do { die "$f: cannot open, stopped"; };
+print $h "aq2\tsession\n";
+close $h;
+
+exit 0;
