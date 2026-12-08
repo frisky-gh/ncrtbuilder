@@ -63,6 +63,10 @@ inc/
 /conf/plugins/mastertype/*.htpasswd
 /conf/plugins/mastertype/*.hosts
 /conf/plugins/contact/*.conf
+/conf/plugins/session/*.alertrules
+/conf/plugins/session/*.reportrules
+/conf/plugins/notify/*.rules
+/conf/plugins/notify/*.tt
 # settings for NCRT core functions
 /conf/ncrt/*.conf
 # option parameters

@@ -1,0 +1,26 @@
+
+alert: .*
+	EVENT_HISTORY_RETENTION_DAYS=28
+
+	# Session Renaming Timespan
+	#   An alert session is opened by a Naemon critical or warning hard-state.
+	#   The alert session is renamed after a period of time while
+	#   the alert continues (for security purpose).
+	#   To change this period, specify RENAME_TIMESPAN in minutes.
+	#       Default: 6 days (8640 mins)
+	SESSION_RENAMING_TIMESPAN=8640
+
+	# Alert Inactivity Timespan
+	#   An alert is resolved after this many minutes without a hard warning or critical.
+	#       Default: 30 mins
+	ALERT_INACTIVITY_TIMESPAN=30
+
+	# Retention after rename or resolution, in minutes.
+	RENAMED_SESSION_RETENTION_TIMESPAN=1440
+	RESOLVED_SESSION_RETENTION_TIMESPAN=43200
+
+alert: .*_Staging
+	ALERT_INACTIVITY_TIMESPAN=120
+	# EVENT_HISTORY_RETENTION_DAYS=14
+
+
