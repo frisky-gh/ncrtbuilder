@@ -237,12 +237,14 @@ sub rename_imgreqs_of_panelbasket ($$) {
 		rename_imgreq($prev_imgid, $imgid, $uuid);
 	}
 	my $panels_of_perf = $$panelbasket{panels_of_perf};
-	foreach my $panel ( values %$panels_of_perf ){
-		my $panelid    = $$panel{panelid};
-		my $prev_imgid = $$panel{imgid};
-		my $imgid      = "$uuid+$panelid";
-		$$panel{uuid}  = $uuid;
-		$$panel{imgid} = $imgid;
+	foreach my $panels ( values %$panels_of_perf ){
+		foreach my $panel ( @$panels ){
+			my $panelid    = $$panel{panelid};
+			my $prev_imgid = $$panel{imgid};
+			my $imgid      = "$uuid+$panelid";
+			$$panel{uuid}  = $uuid;
+			$$panel{imgid} = $imgid;
+		}
 	}
 }
 

@@ -64,6 +64,7 @@ sub usage () {
 		"  stop\n",
 		"  reload\n",
 		"  reconfigure\n",
+		"  down\n",
 		"  rebuild\n",
 		"  status\n",
 		"\n",
@@ -1097,6 +1098,8 @@ sub setup_grafana_dashboard_helper_conf () {
 sub setup_nullmailer_conf () {
 	my $smtp_server = $CONFIG{SMTP_SERVER};
 	my $smtp_origindomain = $CONFIG{SMTP_ORIGINDOMAIN};
+	my $smtp_recipient = $CONFIG{SMTP_RECIPIENT};
+	my $smtp_sender = $CONFIG{SMTP_SENDER};
 	return if $smtp_server eq "";
 
 	return if -f "$SETTINGSDIR/naemon_etc_nullmailer/ncrt_has_setup_these_conf_files";
@@ -1104,11 +1107,20 @@ sub setup_nullmailer_conf () {
 
 	write_or_die "$SETTINGSDIR/naemon_etc_nullmailer/remotes", "$smtp_server\n";
 
-	write_or_die "$SETTINGSDIR/naemon_etc_nullmailer/defaulthost", "$smtp_origindomain\n"
-		if $smtp_origindomain ne "";
-
 	write_or_die "$SETTINGSDIR/naemon_etc_nullmailer/defaultdomain", "$smtp_origindomain\n"
 		if $smtp_origindomain ne "";
+	write_or_die "$SETTINGSDIR/naemon_etc_nullmailer/me",       "$smtp_origindomain\n"
+		if $smtp_origindomain ne "";
+	write_or_die "$SETTINGSDIR/naemon_etc_nullmailer/idhost",   "$smtp_origindomain\n"
+		if $smtp_origindomain ne "";
+	write_or_die "$SETTINGSDIR/naemon_etc_nullmailer/helohost", "$smtp_origindomain\n"
+		if $smtp_origindomain ne "";
+
+	write_or_die "$SETTINGSDIR/naemon_etc_nullmailer/addminaddr",  "$smtp_recipient\n"
+		if $smtp_recipient ne "";
+
+	write_or_die "$SETTINGSDIR/naemon_etc_nullmailer/allmailfrom", "$smtp_sender\n"
+		if $smtp_sender ne "";
 
 	create_or_die "$SETTINGSDIR/naemon_etc_nullmailer/ncrt_has_setup_these_conf_files";
 
@@ -1156,6 +1168,9 @@ sub setup_syslogng () {
 		"\n" .
 		"\@include \"/etc/syslog-ng/conf.d/*.conf\"\n" .
 		"\n";
+
+	write_or_die "$SETTINGSDIR/naemon_etc_default/syslog-ng",
+		"SYSLOGNG_OPTS=\"--no-caps\"\n";
 
 	create_or_die "$SETTINGSDIR/naemon_etc_syslog-ng/ncrt_has_setup_these_conf_files";
 
@@ -1312,11 +1327,6 @@ sub build () {
 	system_or_die "$DOCKER_COMPOSE_CMD -f $CONFIG build";
 }
 
-sub down () {
-	return unless docker_is_running || docker_is_exited;
-	system_or_die "$DOCKER_COMPOSE_CMD -f $CONFIG down";
-}
-
 #### Sub Commands
 
 sub bash_in_naemonvm () {
@@ -1410,6 +1420,11 @@ sub stop () {
 	}
 }
 
+sub down () {
+	return unless docker_is_running || docker_is_exited;
+	system_or_die "$DOCKER_COMPOSE_CMD -f $CONFIG down";
+}
+
 sub cron_job () {
 	my $r = ` docker inspect ncrt-naemon | jq -r '.[0].State.Status, .[0].State.Health.Status, .[0].State.Health.FailingStreak' `;
 	my ($container_status, $status, $failnum) = split m"\n", $r;
@@ -1492,6 +1507,9 @@ if    ( $subcmd eq "start" ){
 	sleep 3;
 	setup;
 	reload;
+
+}elsif( $subcmd eq "down" ){		# down ncrt containers
+	down;
 
 ## Terminal operation
 }elsif( $subcmd eq "bash_in_naemonvm" ){

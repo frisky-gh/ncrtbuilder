@@ -20,7 +20,8 @@
     #### for Debian / Ubuntu
     - name: install packages for docker
       apt:
-        name: [ docker.io, pip, virtualenv, apache2-utils, libjson-perl ]
+        #name: [ docker.io, pip, virtualenv, apache2-utils, libjson-perl ]
+        name: [ pip, virtualenv, apache2-utils, libjson-perl ]
       when: "ansible_os_family == 'Debian'"
       tags: [ commoninstall ]
 

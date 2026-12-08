@@ -22,9 +22,11 @@ BROWSERSIDE_URL_PREFIX=http://example.com/monitoring/ncrt/
 ## These settings have no default values.
 ## If you want to watch syslog messages in the container, SYSLOG_SERVER must be set.
 #SYSLOG_SERVER=syslog001vm
-## If you want to send alert messages by email, SYSLOG_SERVER must be set.
+## If you want to send alert messages by email, SMTP_SERVER must be set.
 #SMTP_SERVER=smtp001vm
 #SMTP_ORIGINDOMAIN=smtp.example.com
+#SMTP_SENDER=ncrt@ncrt.example.com
+#SMTP_RECIPIENT=john@mailbox.example.com
 ## If you want to change MTU of the container network, MTU must be set.
 #MTU=1300
 

@@ -76,5 +76,5 @@ touch /var/www/html/ncrtmaster/index.html
 chown -hR naemon:naemon /var/www/html/ncrtmaster
 
 ##
-exec /sbin/init
+exit 0
 

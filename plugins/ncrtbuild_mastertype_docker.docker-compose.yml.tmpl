@@ -60,7 +60,9 @@ services:
           cpus: '0.20'
           memory: 200M
     hostname:       ncrt-naemon
-    privileged:     true
+    privileged:     false
+    cap_add:
+      - SYS_PTRACE
     restart:        always
     healthcheck:
       test: ["CMD", "/healthcheck.sh"]
