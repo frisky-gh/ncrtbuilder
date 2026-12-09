@@ -16,7 +16,7 @@ services:
 
   ncrt-grafana:
     container_name: ncrt-grafana
-    image:          grafana/grafana-oss
+    image:          grafana/grafana-oss:latest
     restart:        unless-stopped
     healthcheck:
       test: ["CMD-SHELL", "curl -fsS http://localhost:3000/api/health > /dev/null || exit 1"]
@@ -34,6 +34,7 @@ services:
       - GF_SERVER_ROOT_URL={{BROWSERSIDE_URL_PREFIX}}grafana/
       - GF_RENDERING_SERVER_URL=http://ncrt-renderer:8081/render
       - GF_RENDERING_CALLBACK_URL=http://ncrt-grafana:3000/
+      - GF_RENDERING_RENDERER_TOKEN={{GRAFANA_RENDERER_TOKEN}}
       - GF_LOG_FILTERS=rendering:debug
       - "HTTP_PROXY="
       - "HTTPS_PROXY="
@@ -48,6 +49,7 @@ services:
 #    ports:
 #      - "8081:8081"
     environment:
+      - "AUTH_TOKEN={{GRAFANA_RENDERER_TOKEN}}"
       - "HTTP_PROXY="
       - "HTTPS_PROXY="
       - "http_proxy="
@@ -99,6 +101,7 @@ services:
       - ../containersettings/naemon_etc_nullmailer:/etc/nullmailer
       - ../containersettings/naemon_etc_grafana-dashboard-helper:/etc/grafana-dashboard-helper
       - ../containersettings/naemon_etc_syslog-ng:/etc/syslog-ng
+      - ../containersettings/naemon_etc_mailname:/etc/mailname
       - ../containerdata/naemon_var_lib_naemon:/var/lib/naemon
       - ../containerdata/naemon_var_log_naemon:/var/log/naemon
       - ../containerdata/naemon_var_lib_grafana-dashboard-helper:/var/lib/grafana-dashboard-helper

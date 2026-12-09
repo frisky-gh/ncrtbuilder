@@ -14,5 +14,6 @@
 /proc/sys/fs/binfmt_misc
 /dev/hugepages
 /dev/mqueue
+/run/credentials/.*
 
 

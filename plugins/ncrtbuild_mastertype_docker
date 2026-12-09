@@ -58,7 +58,8 @@ while( <$h> ){
 close $h;
 
 my %server_settings = (
-	'BROWSERSIDE_URL_PREFIX'	=> 'http://example.com/',
+	'BROWSERSIDE_URL_PREFIX'	=> undef, # must be specified by user
+	'GRAFANA_RENDERER_TOKEN'	=> undef, # must be specified by user
 
 	'GRAFANA_LOCALPORT'		=> '3000',
 	'INFLUXDB_LOCALPORT'		=> '8086',
@@ -78,6 +79,7 @@ my %server_settings = (
 );
 my %server_settings_which_must_be_specified_by_user = (
 	'BROWSERSIDE_URL_PREFIX'	=> 1,
+	'GRAFANA_RENDERER_TOKEN'	=> 1,
 );
 
 my $f = "$CONFDIR/mastertype/docker.conf";

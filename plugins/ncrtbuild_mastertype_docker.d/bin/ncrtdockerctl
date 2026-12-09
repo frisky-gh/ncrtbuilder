@@ -1109,17 +1109,17 @@ sub setup_nullmailer_conf () {
 
 	write_or_die "$SETTINGSDIR/naemon_etc_nullmailer/defaultdomain", "$smtp_origindomain\n"
 		if $smtp_origindomain ne "";
-	write_or_die "$SETTINGSDIR/naemon_etc_nullmailer/me",       "$smtp_origindomain\n"
+	write_or_die "$SETTINGSDIR/naemon_etc_nullmailer/defaulthost",   "$smtp_origindomain\n"
 		if $smtp_origindomain ne "";
-	write_or_die "$SETTINGSDIR/naemon_etc_nullmailer/idhost",   "$smtp_origindomain\n"
+	write_or_die "$SETTINGSDIR/naemon_etc_nullmailer/idhost",	 "$smtp_origindomain\n"
 		if $smtp_origindomain ne "";
-	write_or_die "$SETTINGSDIR/naemon_etc_nullmailer/helohost", "$smtp_origindomain\n"
+	write_or_die "$SETTINGSDIR/naemon_etc_nullmailer/helohost",	 "$smtp_origindomain\n"
 		if $smtp_origindomain ne "";
 
-	write_or_die "$SETTINGSDIR/naemon_etc_nullmailer/addminaddr",  "$smtp_recipient\n"
+	write_or_die "$SETTINGSDIR/naemon_etc_nullmailer/addminaddr",	 "$smtp_recipient\n"
 		if $smtp_recipient ne "";
 
-	write_or_die "$SETTINGSDIR/naemon_etc_nullmailer/allmailfrom", "$smtp_sender\n"
+	write_or_die "$SETTINGSDIR/naemon_etc_nullmailer/allmailfrom",	 "$smtp_sender\n"
 		if $smtp_sender ne "";
 
 	create_or_die "$SETTINGSDIR/naemon_etc_nullmailer/ncrt_has_setup_these_conf_files";
@@ -1324,6 +1324,7 @@ sub unsetup () {
 }
 
 sub build () {
+	system_or_die "$DOCKER_COMPOSE_CMD -f $CONFIG pull";
 	system_or_die "$DOCKER_COMPOSE_CMD -f $CONFIG build";
 }
 

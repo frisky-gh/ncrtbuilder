@@ -1,1 +1,2 @@
-deb [signed-by=/etc/apt/keyrings/naemon.asc] https://download.opensuse.org/repositories/home:/naemon/Debian_12/ ./
+#deb [signed-by=/etc/apt/keyrings/naemon.asc] https://download.opensuse.org/repositories/home:/naemon/Debian_12/ ./
+deb [signed-by=/etc/apt/keyrings/naemon.asc] https://slc-mirror.opensuse.org/repositories/home%3A/naemon/Debian_13/ ./

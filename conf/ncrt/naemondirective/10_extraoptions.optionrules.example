@@ -1,0 +1,11 @@
+
+=== .* dockercontainers ===
+
+option	service_check_timeout=120
+
+=== .* ltsv_.* ===
+
+option  retry_interval=5
+option  max_check_attempts=24
+
+

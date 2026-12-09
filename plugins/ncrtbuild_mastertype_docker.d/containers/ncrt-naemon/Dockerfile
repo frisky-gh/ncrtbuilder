@@ -1,7 +1,7 @@
 
 ARG APT_PROXY
 
-FROM debian:bookworm-slim
+FROM debian:trixie-slim
 RUN test "$APT_PROXY" = "" || ( echo "Acquire::http::Proxy \"$APT_PROXY\";" >> /etc/apt/apt.conf )
 
 RUN apt update && apt install --no-install-recommends -y \
@@ -15,7 +15,9 @@ RUN apt update && apt install --no-install-recommends -y \
 	lv zsh strace lsof jq \
 	golang
 
-RUN sed -i -Ez -e 's|(\n[\t ]*chmod 0622[^\n]*\n[\t ]*#[^\n]*\n)([\t ]*)(start-stop-daemon.*\n[\t ]*[^\n>]*> >\()logger|\1\2trap "" HUP\n\2\3setsid logger|' /etc/init.d/nullmailer
+RUN sed -i -Ez -e 's|(\n[\t ]*chmod 0622[^\n]*\n[\t ]*#[^\n]*\n)([\t ]*)(start-stop-daemon.*\n[\t ]*[^\n>]*> >\()logger|\1\2trap "" HUP\n\2\3setsid logger|' /etc/init.d/nullmailer && \
+	rm /etc/mailname && \
+	ln -s nullmailer/defaultdomain /etc/mailname
 
 #### Naemon / Thruk Installation
 
@@ -40,7 +42,7 @@ RUN	apt install --no-install-recommends -y finit && \
 
 COPY finit.conf /etc/finit.conf
 COPY finit.d/   /etc/finit.d/
-COPY runlevel   /usr/sbin/runlevel
+#COPY runlevel   /usr/sbin/runlevel
 
 ####
 
