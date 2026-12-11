@@ -1140,8 +1140,8 @@ sub setup_syslogng () {
 	return if -f "$SETTINGSDIR/naemon_etc_syslog-ng/ncrt_has_setup_these_conf_files";
 	print "[setup_syslog-ng]\n";
 
-	write_or_die "$SETTINGSDIR/naemon_etc_syslog-ng/syslog.conf",
-		"\@version: 3.38\n" .
+	write_or_die "$SETTINGSDIR/naemon_etc_syslog-ng/syslog-ng.conf",
+		"\@version: current\n" .
 		"\n" .
 		"options { chain_hostnames(off); flush_lines(0); use_dns(no); use_fqdn(no); dns_cache(no); owner(\"root\"); group(\"adm\"); perm(0640); stats_freq(0); };\n" .
 
